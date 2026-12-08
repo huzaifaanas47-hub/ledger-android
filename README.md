@@ -10,7 +10,7 @@ Real native app (Kotlin + Jetpack Compose). No WebView. Talks to a small PHP + M
 5. After you and your team have signed up, set `REGISTRATION_OPEN` to `false` in `config.php` if you do not want strangers to sign up.
 
 ## 2. Build the APK (no Android Studio)
-1. Create a **private** GitHub repo and upload everything in this folder (keep `.github`).
+1. Create a **private** GitHub repo and upload everything in this folder. If your upload token cannot write workflow files, add `docs/build.yml.txt` by hand as `.github/workflows/build.yml` in the GitHub web editor and delete the old `build-apk.yml` and `unzip.yml`.
 2. Actions > **Build Android APK** > Run workflow. Enter the API folder address (with https and the trailing slash), version name and version code.
 3. Download the `Ledger-APK` artifact, unzip, install the `.apk`.
 
@@ -29,6 +29,9 @@ Repo > Settings > Secrets > Actions: `KEYSTORE_BASE64` (output above), `KEYSTORE
 - Totals: You will get / You will give
 - Share statement (text), call party, one-tap WhatsApp payment reminder
 - Light and dark mode follow the phone
+
+## Server API already ahead of the app (Phase 2, tested)
+`party_update`, `entry_update`, `cash_add`, `cash_update`, `cash_delete`, `cash_list`, `report` (income/expense totals by category, plus khata totals). Re-run `backend/schema.sql` once to add the `lk_cash` table; it is safe to run again. The app screens for these come after the first APK builds.
 
 ## Not in v1.0
 Offline use (needs internet), receipt photos, PDF export, income/expense pages, edit party/entry, change password.

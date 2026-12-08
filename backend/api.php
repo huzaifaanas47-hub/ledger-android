@@ -76,10 +76,57 @@ function party_balance($pid) {
     return (float)$r['b'];
 }
 
+
+function need_amount($v) {
+    if (!is_numeric($v) || (float)$v <= 0 || (float)$v >= 100000000000) fail('Enter a valid amount.');
+    return round((float)$v, 2);
+}
+function need_date($v) {
+    $d = is_string($v) ? DateTime::createFromFormat('Y-m-d', $v) : false;
+    if (!$d || $d->format('Y-m-d') !== $v) fail('Date must look like 2026-12-31.');
+    return $v;
+}
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD, defaults to the current month.
+function date_range() {
+    $from = isset($_GET['from']) && $_GET['from'] !== '' ? $_GET['from'] : date('Y-m-01');
+    $to = isset($_GET['to']) && $_GET['to'] !== '' ? $_GET['to'] : date('Y-m-t');
+    return array(need_date($from), need_date($to));
+}
+function party_input($in) {
+    $name = clean(field($in, 'name'), 100);
+    $phone = norm_phone(field($in, 'phone'));
+    $type = field($in, 'type') === 'supplier' ? 'supplier' : 'customer';
+    if ($name === '') fail('Please enter a name.');
+    if ($phone !== '' && (strlen($phone) < 10 || strlen($phone) > 15)) fail('Enter a valid phone number or leave it empty.');
+    return array($name, $phone, $type);
+}
+function party_list($uid) {
+    $st = db()->prepare("SELECT p.id, p.name, p.phone, p.type,
+            COALESCE(SUM(CASE e.kind WHEN 'gave' THEN e.amount WHEN 'got' THEN -e.amount END), 0) AS balance
+        FROM lk_parties p LEFT JOIN lk_entries e ON e.party_id = p.id
+        WHERE p.user_id = ? AND p.deleted = 0
+        GROUP BY p.id, p.name, p.phone, p.type
+        ORDER BY p.name");
+    $st->execute(array($uid));
+    $list = array();
+    foreach ($st->fetchAll() as $row) {
+        $list[] = array('id' => (int)$row['id'], 'name' => $row['name'], 'phone' => $row['phone'], 'type' => $row['type'], 'balance' => (float)$row['balance']);
+    }
+    return $list;
+}
+function cash_input($in) {
+    $kind = field($in, 'kind');
+    if ($kind !== 'in' && $kind !== 'out') fail('Invalid type.');
+    $cat = clean(field($in, 'category'), 40);
+    $mode = field($in, 'mode') === 'online' ? 'online' : 'cash';
+    $account = $mode === 'online' ? clean(field($in, 'account'), 60) : '';
+    return array($kind, $cat === '' ? 'General' : $cat, need_amount(field($in, 'amount')), clean(field($in, 'note'), 255), $mode, $account, need_date(field($in, 'date')));
+}
+
 $r = isset($_GET['r']) ? $_GET['r'] : '';
 $in = json_decode(file_get_contents('php://input'), true);
 if (!is_array($in)) $in = array();
-$readOnly = array('parties', 'entries', 'me');
+$readOnly = array('parties', 'entries', 'me', 'cash_list', 'report');
 if (!in_array($r, $readOnly, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail('Use POST.', 405);
 
 switch ($r) {
@@ -129,29 +176,21 @@ case 'me':
 
 case 'parties':
     $u = authed();
-    $st = db()->prepare("SELECT p.id, p.name, p.phone, p.type,
-            COALESCE(SUM(CASE e.kind WHEN 'gave' THEN e.amount WHEN 'got' THEN -e.amount END), 0) AS balance
-        FROM lk_parties p LEFT JOIN lk_entries e ON e.party_id = p.id
-        WHERE p.user_id = ? AND p.deleted = 0
-        GROUP BY p.id, p.name, p.phone, p.type
-        ORDER BY p.name");
-    $st->execute(array($u['id']));
-    $list = array();
-    foreach ($st->fetchAll() as $row) {
-        $list[] = array('id' => (int)$row['id'], 'name' => $row['name'], 'phone' => $row['phone'], 'type' => $row['type'], 'balance' => (float)$row['balance']);
-    }
-    out(array('parties' => $list));
+    out(array('parties' => party_list($u['id'])));
 
 case 'party_add':
     $u = authed();
-    $name = clean(field($in, 'name'), 100);
-    $phone = norm_phone(field($in, 'phone'));
-    $type = field($in, 'type') === 'supplier' ? 'supplier' : 'customer';
-    if ($name === '') fail('Please enter a name.');
-    if ($phone !== '' && (strlen($phone) < 10 || strlen($phone) > 15)) fail('Enter a valid phone number or leave it empty.');
+    list($name, $phone, $type) = party_input($in);
     $st = db()->prepare('INSERT INTO lk_parties (user_id, name, phone, type, created_at) VALUES (?, ?, ?, ?, NOW())');
     $st->execute(array($u['id'], $name, $phone, $type));
     out(array('id' => (int)db()->lastInsertId()));
+
+case 'party_update':
+    $u = authed();
+    $p = own_party($u['id'], field($in, 'id'));
+    list($name, $phone, $type) = party_input($in);
+    db()->prepare('UPDATE lk_parties SET name = ?, phone = ?, type = ? WHERE id = ? AND user_id = ?')->execute(array($name, $phone, $type, $p['id'], $u['id']));
+    out(array());
 
 case 'party_delete':
     $u = authed();
@@ -175,21 +214,85 @@ case 'entry_add':
     $p = own_party($u['id'], field($in, 'party_id'));
     $kind = field($in, 'kind');
     if ($kind !== 'gave' && $kind !== 'got') fail('Invalid entry type.');
-    $amount = field($in, 'amount');
-    if (!is_numeric($amount) || (float)$amount <= 0 || (float)$amount >= 100000000000) fail('Enter a valid amount.');
-    $date = field($in, 'date');
-    $d = is_string($date) ? DateTime::createFromFormat('Y-m-d', $date) : false;
-    if (!$d || $d->format('Y-m-d') !== $date) fail('Date must look like 2026-12-31.');
+    $amount = need_amount(field($in, 'amount'));
+    $date = need_date(field($in, 'date'));
     $note = clean(field($in, 'note'), 255);
     $st = db()->prepare('INSERT INTO lk_entries (user_id, party_id, kind, amount, note, entry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
-    $st->execute(array($u['id'], $p['id'], $kind, round((float)$amount, 2), $note, $date));
+    $st->execute(array($u['id'], $p['id'], $kind, $amount, $note, $date));
     out(array('id' => (int)db()->lastInsertId()));
+
+case 'entry_update':
+    $u = authed();
+    $kind = field($in, 'kind');
+    if ($kind !== 'gave' && $kind !== 'got') fail('Invalid entry type.');
+    $amount = need_amount(field($in, 'amount'));
+    $date = need_date(field($in, 'date'));
+    $note = clean(field($in, 'note'), 255);
+    $st = db()->prepare('SELECT id FROM lk_entries WHERE id = ? AND user_id = ?');
+    $st->execute(array((int)field($in, 'id'), $u['id']));
+    if (!$st->fetch()) fail('Entry not found.', 404);
+    db()->prepare('UPDATE lk_entries SET kind = ?, amount = ?, note = ?, entry_date = ? WHERE id = ? AND user_id = ?')
+        ->execute(array($kind, $amount, $note, $date, (int)field($in, 'id'), $u['id']));
+    out(array());
 
 case 'entry_delete':
     $u = authed();
     $st = db()->prepare('DELETE FROM lk_entries WHERE id = ? AND user_id = ?');
     $st->execute(array((int)field($in, 'id'), $u['id']));
     out(array());
+
+case 'cash_add':
+    $u = authed();
+    list($kind, $cat, $amount, $note, $mode, $account, $date) = cash_input($in);
+    $st = db()->prepare('INSERT INTO lk_cash (user_id, kind, category, amount, note, mode, account, entry_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+    $st->execute(array($u['id'], $kind, $cat, $amount, $note, $mode, $account, $date));
+    out(array('id' => (int)db()->lastInsertId()));
+
+case 'cash_update':
+    $u = authed();
+    list($kind, $cat, $amount, $note, $mode, $account, $date) = cash_input($in);
+    $st = db()->prepare('SELECT id FROM lk_cash WHERE id = ? AND user_id = ?');
+    $st->execute(array((int)field($in, 'id'), $u['id']));
+    if (!$st->fetch()) fail('Entry not found.', 404);
+    db()->prepare('UPDATE lk_cash SET kind = ?, category = ?, amount = ?, note = ?, mode = ?, account = ?, entry_date = ? WHERE id = ? AND user_id = ?')
+        ->execute(array($kind, $cat, $amount, $note, $mode, $account, $date, (int)field($in, 'id'), $u['id']));
+    out(array());
+
+case 'cash_delete':
+    $u = authed();
+    db()->prepare('DELETE FROM lk_cash WHERE id = ? AND user_id = ?')->execute(array((int)field($in, 'id'), $u['id']));
+    out(array());
+
+case 'cash_list':
+    $u = authed();
+    list($from, $to) = date_range();
+    $st = db()->prepare('SELECT id, kind, category, amount, note, mode, account, entry_date FROM lk_cash WHERE user_id = ? AND entry_date BETWEEN ? AND ? ORDER BY entry_date DESC, id DESC LIMIT 2000');
+    $st->execute(array($u['id'], $from, $to));
+    $list = array(); $in_total = 0.0; $out_total = 0.0;
+    foreach ($st->fetchAll() as $row) {
+        $a = (float)$row['amount'];
+        if ($row['kind'] === 'in') $in_total += $a; else $out_total += $a;
+        $list[] = array('id' => (int)$row['id'], 'kind' => $row['kind'], 'category' => $row['category'], 'amount' => $a,
+            'note' => $row['note'], 'mode' => $row['mode'], 'account' => $row['account'], 'date' => $row['entry_date']);
+    }
+    out(array('from' => $from, 'to' => $to, 'items' => $list, 'total_in' => round($in_total, 2), 'total_out' => round($out_total, 2), 'net' => round($in_total - $out_total, 2)));
+
+case 'report':
+    $u = authed();
+    list($from, $to) = date_range();
+    $st = db()->prepare('SELECT kind, category, SUM(amount) AS total FROM lk_cash WHERE user_id = ? AND entry_date BETWEEN ? AND ? GROUP BY kind, category ORDER BY total DESC');
+    $st->execute(array($u['id'], $from, $to));
+    $cats = array('in' => array(), 'out' => array()); $tin = 0.0; $tout = 0.0;
+    foreach ($st->fetchAll() as $row) {
+        $t = (float)$row['total'];
+        $cats[$row['kind']][] = array('category' => $row['category'], 'total' => round($t, 2));
+        if ($row['kind'] === 'in') $tin += $t; else $tout += $t;
+    }
+    $toGet = 0.0; $toGive = 0.0;
+    foreach (party_list($u['id']) as $p) { if ($p['balance'] > 0) $toGet += $p['balance']; else $toGive -= $p['balance']; }
+    out(array('from' => $from, 'to' => $to, 'total_in' => round($tin, 2), 'total_out' => round($tout, 2), 'net' => round($tin - $tout, 2),
+        'income_by_category' => $cats['in'], 'expense_by_category' => $cats['out'],
+        'khata_to_get' => round($toGet, 2), 'khata_to_give' => round($toGive, 2)));
 
 default:
     fail('Unknown request.', 404);

@@ -43,3 +43,18 @@ CREATE TABLE IF NOT EXISTS lk_entries (
   KEY idx_party (party_id, entry_date),
   KEY idx_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 2: cash book (money in / money out, not tied to a party)
+CREATE TABLE IF NOT EXISTS lk_cash (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  kind ENUM('in','out') NOT NULL,
+  category VARCHAR(40) NOT NULL DEFAULT 'General',
+  amount DECIMAL(14,2) NOT NULL,
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  mode ENUM('cash','online') NOT NULL DEFAULT 'cash',
+  account VARCHAR(60) NOT NULL DEFAULT '',
+  entry_date DATE NOT NULL,
+  created_at DATETIME NOT NULL,
+  KEY idx_user_date (user_id, entry_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
